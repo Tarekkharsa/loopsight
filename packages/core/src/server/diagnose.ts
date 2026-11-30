@@ -7,6 +7,7 @@ import {
   runRules,
   where,
 } from './rules.js'
+import { said, signInRefused } from './sign-in.js'
 import type { LogEntry } from '../protocol.js'
 import type {
   Finding,
@@ -140,11 +141,12 @@ export const CORE_RULES: ReadonlyArray<Rule> = [
           entries: numbers(failed.flatMap(([, list]) => list).sort((a, b) => a.n - b.n)),
           evidence: failed
             .slice(0, 5)
-            .map(([summary, list]) => `${list.length > 1 ? `${list.length}× ` : ''}${clip(summary)}${where(list.at(-1)!)}`),
+            .map(([summary, list]) => `${list.length > 1 ? `${list.length}× ` : ''}${clip(summary)}${said(list.at(-1)!)}${where(list.at(-1)!)}`),
         },
       ]
     },
   },
+  signInRefused,
   {
     id: 'core/duplicate-requests',
     check: ({ by }) => {

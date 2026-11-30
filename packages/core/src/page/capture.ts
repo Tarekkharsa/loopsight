@@ -1,7 +1,9 @@
 import { noteFailedImage } from './document.js'
 import { brief } from './serialize.js'
 import { appFrames, here } from './stack.js'
+import { ANSWER_READ_BYTES, answerFrom, fingerprint } from '../answer.js'
 import { TAG_TIMING } from '../protocol.js'
+import type { Answer } from '../answer.js'
 import type { Frame } from '../protocol.js'
 import type { RequestAnnotator } from './source.js'
 import type { Recorder } from './types.js'
@@ -271,16 +273,6 @@ export function recordConsole(record: Recorder): () => void {
   }
 }
 
-/** FNV-1a, as hex: enough to tell two URLs apart without keeping them. */
-function fingerprint(text: string): string {
-  let hash = 0x811c9dc5
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return `${(hash >>> 0).toString(16)}.${text.length}`
-}
-
 function cut(text: string, chars: number): string {
   return text.length <= chars ? text : `${text.slice(0, chars)}…(+${text.length - chars} chars)`
 }
@@ -304,6 +296,73 @@ export interface NetworkOptions {
    * the host, as regular expression sources.
    */
   ignore?: ReadonlyArray<string>
+  /**
+   * Keep a short piece of the body, and who answered, for a request that
+   * came back as a failure (status 400 or above). Default true.
+   */
+  answers?: boolean
+}
+
+const ANSWER_WAIT_MS = 400
+
+/** A body as its library reads it, where a source knows how. */
+function decoded(
+  body: string | undefined,
+  decode: ((body: string) => string | undefined) | undefined,
+): string | undefined {
+  if (body === undefined || !decode) return body
+  try {
+    return decode(body) ?? body
+  } catch {
+    return body
+  }
+}
+
+/**
+ * The start of a failed answer's body, read from a copy so the app still
+ * gets all of it. Gives up quietly: a body that is slow, binary or already
+ * taken is left alone.
+ */
+async function readAnswer(
+  response: Response,
+  decode?: (body: string) => string | undefined,
+): Promise<Answer | undefined> {
+  let body: string | undefined
+  try {
+    const type = response.headers.get('content-type') ?? ''
+    if (response.type !== 'opaque' && !response.bodyUsed && (type === '' || /json|text|xml|html/i.test(type))) {
+      const reader = response.clone().body?.getReader()
+      if (reader) {
+        const chunks: Array<Uint8Array> = []
+        let size = 0
+        const deadline = performance.now() + ANSWER_WAIT_MS
+        while (size < ANSWER_READ_BYTES) {
+          const left = deadline - performance.now()
+          if (left <= 0) break
+          const next = await Promise.race([
+            reader.read(),
+            new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), left)),
+          ])
+          if (!next || next.done || !next.value) break
+          chunks.push(next.value)
+          size += next.value.byteLength
+        }
+        void reader.cancel().catch(() => {})
+        const bytes = new Uint8Array(Math.min(size, ANSWER_READ_BYTES))
+        let at = 0
+        for (const chunk of chunks) {
+          const part = chunk.subarray(0, bytes.byteLength - at)
+          bytes.set(part, at)
+          at += part.byteLength
+          if (at >= bytes.byteLength) break
+        }
+        body = new TextDecoder().decode(bytes)
+      }
+    }
+  } catch {
+    body = undefined
+  }
+  return answerFrom((name) => response.headers.get(name), decoded(body, decode))
 }
 
 /** The host's tag for a request, from the `Server-Timing` header of its answer. */
@@ -352,7 +411,9 @@ function recordDocument(record: Recorder): void {
 
 /**
  * Records `fetch` and `XMLHttpRequest` calls: method, URL, status and time.
- * Bodies are never read, and of the headers only the host's tag for the
+ * A request's own body is never read, nor the body of an answer that
+ * succeeded. Of an answer that failed, the start of the body and a few
+ * headers are kept (see `Answer`); of the others only the host's tag for the
  * request, in the answer from the app's own server.
  */
 export function recordNetwork(
@@ -369,7 +430,14 @@ export function recordNetwork(
   const annotators = new Set<RequestAnnotator>()
   let nextId = 1
 
-  const describe = (raw: string) => {
+  interface Target {
+    key: string
+    shown: string
+    id: string
+    same: boolean
+    answer?: (body: string) => string | undefined
+  }
+  const describe = (raw: string): Target | undefined => {
     try {
       const url = new URL(raw, location.href)
       const same = url.origin === location.origin
@@ -379,7 +447,15 @@ export function recordNetwork(
       const id = fingerprint(url.href)
       for (const annotate of annotators) {
         const named = annotate(url, same)
-        if (named) return { key: named.key, shown: cut(named.shown, 300), id, same }
+        if (named) {
+          return {
+            key: named.key,
+            shown: cut(named.shown, 300),
+            id,
+            same,
+            ...(named.answer ? { answer: named.answer } : {}),
+          }
+        }
       }
       return {
         key: url.pathname,
@@ -398,18 +474,24 @@ export function recordNetwork(
     labels.set(id, label)
     return id
   }
-  const finish = (
-    id: number,
-    kind: 'fetch' | 'xhr',
-    method: string,
-    target: { key: string; shown: string; id: string },
-    outcome: { status: number; tag?: string | undefined } | { failure: string; aborted?: boolean },
-    frames: Array<Frame>,
-  ) => {
+  /** Closes a request and says how long it took. */
+  const end = (id: number): number | undefined => {
     const started = open.get(id)
     open.delete(id)
     labels.delete(id)
-    const dur = started === undefined ? undefined : Math.round(performance.now() - started)
+    return started === undefined ? undefined : Math.round(performance.now() - started)
+  }
+  const keepAnswers = options.answers !== false
+  const finish = (
+    dur: number | undefined,
+    kind: 'fetch' | 'xhr',
+    method: string,
+    target: Target,
+    outcome:
+      | { status: number; tag?: string | undefined; answer?: Answer | undefined }
+      | { failure: string; aborted?: boolean },
+    frames: Array<Frame>,
+  ) => {
     const failed = 'failure' in outcome
     const status = failed ? 0 : outcome.status
     // A cancelled request is the app changing its mind, not a failure.
@@ -428,6 +510,7 @@ export function recordNetwork(
         // The host's name for this request, which the server's own records
         // of it carry too.
         ...(!failed && outcome.tag ? { tag: outcome.tag } : {}),
+        ...(!failed && outcome.answer ? { answer: outcome.answer } : {}),
       },
       ...(frames.length > 0 ? { frames } : {}),
     })
@@ -449,18 +532,25 @@ export function recordNetwork(
         const frames = here()
         const id = begin(`${method} ${target.shown}`)
         promise.then(
-          (response) =>
-            finish(
-              id,
-              'fetch',
-              method,
-              target,
-              { status: response.status, tag: target.same ? tagIn(response.headers.get('server-timing')) : undefined },
-              frames,
-            ),
+          (response) => {
+            const dur = end(id)
+            const outcome = {
+              status: response.status,
+              tag: target.same ? tagIn(response.headers.get('server-timing')) : undefined,
+            }
+            if (response.status < 400 || !keepAnswers) {
+              finish(dur, 'fetch', method, target, outcome, frames)
+              return
+            }
+            // Copied here, before the app's own handlers run and take the body.
+            void readAnswer(response, target.answer).then(
+              (answer) => finish(dur, 'fetch', method, target, { ...outcome, answer }, frames),
+              () => finish(dur, 'fetch', method, target, outcome, frames),
+            )
+          },
           (error) =>
             finish(
-              id,
+              end(id),
               'fetch',
               method,
               target,
@@ -494,22 +584,44 @@ export function recordNetwork(
           const id = begin(`${info.method} ${target.shown}`)
           this.addEventListener(
             'loadend',
-            () =>
+            () => {
+              const dur = end(id)
+              if (this.status === 0) {
+                finish(dur, 'xhr', info.method, target, { failure: 'no response' }, frames)
+                return
+              }
+              let answer: Answer | undefined
+              if (this.status >= 400 && keepAnswers) {
+                try {
+                  const text =
+                    this.responseType === '' || this.responseType === 'text'
+                      ? this.responseText
+                      : this.responseType === 'json'
+                        ? JSON.stringify(this.response)
+                        : undefined
+                  answer = answerFrom(
+                    (name) => this.getResponseHeader(name),
+                    decoded(text?.slice(0, ANSWER_READ_BYTES), target.answer),
+                  )
+                } catch {
+                  answer = undefined
+                }
+              }
               finish(
-                id,
+                dur,
                 'xhr',
                 info.method,
                 target,
-                this.status === 0
-                  ? { failure: 'no response' }
-                  : {
-                      status: this.status,
-                      // Asked only of the app's own server: for another
-                      // origin the browser logs a refusal.
-                      tag: target.same ? tagIn(this.getResponseHeader('server-timing')) : undefined,
-                    },
+                {
+                  status: this.status,
+                  // Asked only of the app's own server: for another
+                  // origin the browser logs a refusal.
+                  tag: target.same ? tagIn(this.getResponseHeader('server-timing')) : undefined,
+                  answer,
+                },
                 frames,
-              ),
+              )
+            },
             { once: true },
           )
         }
@@ -584,5 +696,81 @@ export function recordNetwork(
         xhr.send = originalSend
       }
     },
+  }
+}
+
+/** A length of time as a person says it: `40 s`, `12 min`, `3 h 5 min`. */
+export function span(ms: number): string {
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 90) return `${seconds} s`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 90) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+/**
+ * Records what happened to the tab itself: it went to the background and
+ * came back, the browser lost its connection, the page was restored from the
+ * back/forward cache. A page left alone and returned to is when sign-ins
+ * expire and everything refetches at once, and nothing else in the log says
+ * how long it was away.
+ */
+export function recordPageState(record: Recorder): () => void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+  let hiddenAt: number | undefined = document.visibilityState === 'hidden' ? Date.now() : undefined
+  let offlineAt: number | undefined
+  const onVisibility = () => {
+    try {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now()
+        record({ source: 'page', type: 'hidden', summary: 'the tab went to the background' })
+        return
+      }
+      const away = hiddenAt === undefined ? undefined : Date.now() - hiddenAt
+      hiddenAt = undefined
+      record({
+        source: 'page',
+        type: 'visible',
+        summary:
+          away === undefined
+            ? 'the tab came to the front'
+            : `the tab came back to the front after ${span(away)} in the background`,
+        ...(away !== undefined ? { dur: away, detail: { awayMs: away } } : {}),
+      })
+    } catch {
+      // The page works the same without this entry.
+    }
+  }
+  const onOffline = () => {
+    offlineAt = Date.now()
+    record({ source: 'page', type: 'offline', summary: 'the browser lost its network connection' })
+  }
+  const onOnline = () => {
+    const away = offlineAt === undefined ? undefined : Date.now() - offlineAt
+    offlineAt = undefined
+    record({
+      source: 'page',
+      type: 'online',
+      summary: `the browser is back online${away !== undefined ? ` after ${span(away)}` : ''}`,
+      ...(away !== undefined ? { dur: away, detail: { awayMs: away } } : {}),
+    })
+  }
+  const onShow = (event: PageTransitionEvent) => {
+    if (!event.persisted) return
+    record({
+      source: 'page',
+      type: 'restored',
+      summary: 'the page was restored from the back/forward cache, as it was when it was left',
+    })
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('offline', onOffline)
+  window.addEventListener('online', onOnline)
+  window.addEventListener('pageshow', onShow)
+  return () => {
+    document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('offline', onOffline)
+    window.removeEventListener('online', onOnline)
+    window.removeEventListener('pageshow', onShow)
   }
 }

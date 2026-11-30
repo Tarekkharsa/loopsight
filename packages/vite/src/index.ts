@@ -53,6 +53,12 @@ export interface LoopsightViteOptions
    * the page connects through the dev server itself, so no second port opens.
    */
   standalone?: boolean
+  /**
+   * Keep the start of the body, and the headers that say who answered, of a
+   * request that came back as a failure. A successful answer is never read.
+   * Default true.
+   */
+  failedAnswers?: boolean
 }
 
 /** The page-side code is served from virtual modules under this prefix. */
@@ -487,6 +493,7 @@ export function loopsightVite(options: LoopsightViteOptions = {}): Plugin {
           `  sources: [${pages.map((index) => `source${index}`).join(', ')}],`,
           `  ignoreFrames: ${JSON.stringify(VITE_FRAMES)},`,
           `  ignoreRequests: ${JSON.stringify(VITE_REQUESTS)},`,
+          ...(options.failedAnswers === false ? [`  failedAnswers: false,`] : []),
           `})`,
           '',
         ].join('\n')

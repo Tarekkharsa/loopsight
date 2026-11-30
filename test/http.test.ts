@@ -100,6 +100,7 @@ describe('/mcp', () => {
         'wait_for_update',
         'list_page_tools',
         'call_page_tool',
+        'import_har',
         'get_router_state',
         'list_routes',
         'list_queries',

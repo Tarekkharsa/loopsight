@@ -1,8 +1,17 @@
 #!/usr/bin/env node
+import { readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
+import { collect, diagnose, entriesFromHar } from '@loopsight/core/server'
+import { serverSources } from './preset.js'
 import { startServer } from './server.js'
 
 const usage = `loopsight [--port <n>] [--size <n>] [--actions] [--origin <url>]...
+loopsight har <file.har>
+
+The second form reads a HAR file saved from a browser (Network panel →
+"Export HAR") and prints what is wrong in it, for a failure that happened
+where loopsight was not running. It starts nothing.
 
 Runs the MCP server without Vite. In the app, call:
   import { connect } from 'loopsight/client'
@@ -14,7 +23,8 @@ Runs the MCP server without Vite. In the app, call:
   --origin   Extra page origin allowed to connect. Repeatable.
 `
 
-const { values } = parseArgs({
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
   options: {
     port: { type: 'string' },
     size: { type: 'string' },
@@ -27,6 +37,40 @@ const { values } = parseArgs({
 if (values.help) {
   process.stdout.write(usage)
   process.exit(0)
+}
+
+if (positionals[0] === 'har') {
+  const file = positionals[1]
+  if (!file) {
+    process.stderr.write('loopsight har <file.har>\n')
+    process.exit(1)
+  }
+  try {
+    const sources = serverSources()
+    const { entries, skipped } = entriesFromHar(await readFile(file, 'utf8'), {
+      name: basename(file),
+      decoders: sources.flatMap((source) => (source.answer ? [source.answer] : [])),
+    })
+    const numbered = entries.map((entry, index) => ({ ...entry, n: index + 1 }))
+    const result = diagnose(numbered, null, 0, collect(sources))
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          file,
+          entries: numbered.length,
+          left_out: skipped,
+          ok: result.ok,
+          findings: result.findings.map(({ more: _more, subject: _subject, ...finding }) => finding),
+        },
+        null,
+        1,
+      )}\n`,
+    )
+    process.exit(0)
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(1)
+  }
 }
 
 const number = (value: string | undefined, name: string) => {

@@ -1,5 +1,5 @@
 import { BRIDGE_PATH, DEFAULT_PORT, GLOBAL_KEY, PROTOCOL } from '../protocol.js'
-import { captureTools, recordConsole, recordNetwork } from './capture.js'
+import { captureTools, recordConsole, recordNetwork, recordPageState } from './capture.js'
 import { documentFacts } from './document.js'
 import { bounded, brief } from './serialize.js'
 import { ignoreFrames } from './stack.js'
@@ -21,7 +21,9 @@ import type { Handlers, Recorder } from './types.js'
 export { ago, bounded, brief, diff, drill } from './serialize.js'
 export { appFrames, here, parseStack } from './stack.js'
 export { documentFacts } from './document.js'
-export { hydrationMismatch } from './capture.js'
+export { hydrationMismatch, recordNetwork, recordPageState } from './capture.js'
+export { answerFrom, tidyBody } from '../answer.js'
+export type { Answer } from '../answer.js'
 export type { Mismatch } from './capture.js'
 export type { DocumentFacts } from './document.js'
 export type { Bounds, Change } from './serialize.js'
@@ -58,6 +60,11 @@ export interface ConnectOptions {
   console?: boolean
   /** Record `fetch` and `XMLHttpRequest` calls. Default true. */
   network?: boolean
+  /**
+   * Keep the start of the body, and a few headers, of an answer that came
+   * back as a failure. A successful answer is never read. Default true.
+   */
+  failedAnswers?: boolean
   /** Stack frames that are not the app's, as regular expression sources. */
   ignoreFrames?: ReadonlyArray<string>
   /** Same-origin request paths that are not the app's, likewise. */
@@ -145,9 +152,11 @@ class Bridge {
     if (options.console !== false && !this.#stops.has('console')) {
       this.#stops.set('console', recordConsole(this.record))
     }
+    if (!this.#stops.has('page')) this.#stops.set('page', recordPageState(this.record))
     if (options.network !== false && !this.#network) {
       const network = recordNetwork(this.record, {
         ...(options.ignoreRequests ? { ignore: options.ignoreRequests } : {}),
+        ...(options.failedAnswers === false ? { answers: false } : {}),
       })
       for (const annotator of this.#annotators) network.annotate(annotator)
       this.#network = network

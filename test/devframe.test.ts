@@ -15,7 +15,7 @@ describe('the Vite DevTools adapter', () => {
   it('registers the same tools the standalone endpoint serves, with schema and safety', async () => {
     const { host, tools } = fakeHost()
     const ids = await registerOnAgentHost(host, new Hub(), { sources: SOURCES })
-    expect(ids).toHaveLength(17)
+    expect(ids).toHaveLength(18)
     expect(ids).toEqual([...tools.keys()])
     expect(ids).toContain('loopsight:wait_for_update')
     expect(ids).not.toContain('loopsight:navigate')
@@ -41,7 +41,7 @@ describe('the Vite DevTools adapter', () => {
   it('adds the action tools only when actions are on', async () => {
     const { host, tools } = fakeHost()
     const ids = await registerOnAgentHost(host, new Hub(), { actions: true, sources: SOURCES })
-    expect(ids).toHaveLength(21)
+    expect(ids).toHaveLength(22)
     expect(tools.get('loopsight:navigate')!.safety).toBe('action')
   })
 
@@ -82,6 +82,7 @@ describe('the Vite DevTools adapter with no sources', () => {
         'wait_for_update',
         'list_page_tools',
         'call_page_tool',
+        'import_har',
       ].map((name) => `loopsight:${name}`),
     )
   })

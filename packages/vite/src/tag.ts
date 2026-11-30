@@ -22,6 +22,10 @@ function forTheApp(request: IncomingMessage): boolean {
   return !path.includes('/__loopsight/') && !OWN.some((pattern) => pattern.test(path))
 }
 
+const accepts = (request: IncomingMessage, type: string) =>
+  request.headers['sec-fetch-dest'] === undefined &&
+  String(request.headers.accept ?? '').includes(type)
+
 function withTag(current: unknown, tag: string): string {
   const ours = `${TAG_TIMING};desc="${tag}"`
   const existing = Array.isArray(current) ? current.join(', ') : typeof current === 'string' ? current : ''
@@ -48,18 +52,37 @@ export function tagRequests(
       const wanted = sources().some(
         (source) => source.tagRequests !== undefined && (expected() || source.tagRequests(hub)),
       )
-      if (wanted && forTheApp(request)) {
+      // A document is tagged whoever asks: the page reports the tag back, and
+      // that is how a redirect before it is found again. Only a source that
+      // wants the server's side has anything added to the request itself.
+      const document =
+        request.headers['sec-fetch-dest'] === 'document' || accepts(request, 'text/html')
+      if ((wanted || document) && forTheApp(request)) {
         const sent = request.headers['x-request-id']
         const kept = typeof sent === 'string' && TAG_SHAPE.test(sent) ? sent : undefined
         const tag = hub.tag({ method: request.method ?? 'GET', url: request.url ?? '/' }, kept)
-        if (kept === undefined) {
+        if (wanted && kept === undefined) {
           request.headers['x-request-id'] = tag
           request.rawHeaders.push('x-request-id', tag)
         }
-        if (request.headers.traceparent === undefined && /^[0-9a-f]{32}$/.test(tag)) {
+        if (wanted && request.headers.traceparent === undefined && /^[0-9a-f]{32}$/.test(tag)) {
           const parent = `00-${tag}-${tag.slice(0, 16)}-01`
           request.headers.traceparent = parent
           request.rawHeaders.push('traceparent', parent)
+        }
+        // A document answered with a redirect is a request no page reports:
+        // the browser goes on to the next address and only that one loads.
+        if (document) {
+          response.once('finish', () => {
+            try {
+              const to = response.getHeader('location')
+              if (response.statusCode >= 300 && response.statusCode < 400 && typeof to === 'string') {
+                hub.redirected(tag, response.statusCode, to)
+              }
+            } catch {
+              // Nothing depends on this.
+            }
+          })
         }
         response.setHeader('Server-Timing', withTag(undefined, tag))
         // The app may set the header itself after this; keep both.

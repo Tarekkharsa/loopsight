@@ -1,3 +1,4 @@
+import { readServerFnAnswer } from './answer.js'
 import type { PageSource } from '@loopsight/core/page'
 
 const SERVER_FN = /\/_serverFn\/([A-Za-z0-9_-]{16,})$/
@@ -42,11 +43,22 @@ const source: PageSource = {
   attach: (_instance, { network }) => ({
     stop: network.annotate((url, sameOrigin) => {
       if (!sameOrigin) return undefined
+      if (!SERVER_FN.test(url.pathname)) return undefined
       const fn = serverFnName(url.pathname)
-      if (!fn) return undefined
+      // A production build names the function by an opaque id: shown as it
+      // is, but its errors are read the same way.
+      if (!fn) {
+        const id = url.pathname.slice(url.pathname.lastIndexOf('/') + 1)
+        return {
+          key: url.pathname,
+          shown: `serverFn ${cut(id, 12)}${url.search ? ` ${cut(url.search, 60)}` : ''}`,
+          answer: readServerFnAnswer,
+        }
+      }
       return {
         key: `serverFn:${fn.name}`,
         shown: `serverFn ${fn.name}${fn.file ? ` (${fn.file})` : ''}${url.search ? ` ${cut(url.search, 60)}` : ''}`,
+        answer: readServerFnAnswer,
       }
     }),
   }),

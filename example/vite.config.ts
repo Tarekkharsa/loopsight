@@ -19,6 +19,19 @@ function fakeApi(): Plugin {
   return {
     name: 'example-api',
     configureServer(server) {
+      // An address that has moved, and a request the server refuses: what an
+      // app does when a sign-in has ended.
+      server.middlewares.use('/moved', (_request, response) => {
+        response.statusCode = 302
+        response.setHeader('location', '/?from=moved')
+        response.end()
+      })
+      server.middlewares.use('/api/account', (_request, response) => {
+        response.statusCode = 401
+        response.setHeader('content-type', 'application/json')
+        response.setHeader('x-request-id', 'example-request')
+        response.end(JSON.stringify({ error: 'signed out', token: `eyJhbGciOiJub25lIn0.${'a'.repeat(24)}.${'b'.repeat(24)}` }))
+      })
       server.middlewares.use('/api/posts', (request, response) => {
         const send = (status: number, body: unknown) => {
           response.statusCode = status

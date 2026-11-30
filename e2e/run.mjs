@@ -317,6 +317,45 @@ try {
     pageErrors.length = 0
   })
 
+  await step('a refused request keeps what the server said, and diagnose reads it as a lost sign-in', async () => {
+    before = await mark()
+    const body = await page.evaluate(() => fetch('/api/account').then((response) => response.json()))
+    assert.equal(body.error, 'signed out', 'the app still gets the whole answer')
+    await page.waitForTimeout(200)
+    const { entries } = await call('list_events', { source: 'network', after: before })
+    assert.equal(entries[0].summary, 'GET /api/account → 401')
+    const event = await call('get_event', { n: entries[0].n })
+    assert.deepEqual(event.detail.answer, {
+      body: '{"error":"signed out","token":"[token]"}',
+      headers: { 'content-type': 'application/json', 'x-request-id': 'example-request' },
+    })
+    const { findings } = await call('diagnose', { all: true })
+    const refused = findings.find((finding) => finding.rule === 'core/sign-in-refused')
+    assert.equal(refused.title, 'The server stopped accepting the sign-in')
+    assert.match(refused.evidence[1], /^the server said: \{"error":"signed out"/)
+  })
+
+  await step('a redirect before the page is in the log of the page it led to', async () => {
+    const other = await browser.newPage()
+    try {
+      await other.goto(new URL('moved', appUrl).href, { waitUntil: 'load' })
+      let landed
+      for (let tries = 0; tries < 40 && !landed; tries++) {
+        await other.waitForTimeout(100)
+        const { sessions } = await call('list_sessions')
+        landed = sessions.find((session) => session.url.endsWith('/?from=moved') && session.entries > 0)
+      }
+      assert.ok(landed, 'the page the redirect led to connected')
+      await other.waitForTimeout(200)
+      const { entries } = await call('list_events', { session: landed.id, source: 'network', type: 'redirect' })
+      assert.equal(entries.length, 1)
+      assert.equal(entries[0].summary, 'GET /moved → 302, the server sent the browser on to /?from=moved')
+    } finally {
+      await other.close()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+    }
+  })
+
   await step('the log outlives the page; live reads say why they cannot', async () => {
     const { session } = await call('overview')
     await page.close()
@@ -379,7 +418,7 @@ try {
   await step("the tools are on Vite DevTools' route, next to its own", async () => {
     const { tools } = await viaDevtools.listTools()
     const ours = tools.filter((tool) => tool.name.startsWith('loopsight_'))
-    assert.equal(ours.length, 21, ours.map((tool) => tool.name).join(' '))
+    assert.equal(ours.length, 22, ours.map((tool) => tool.name).join(' '))
     assert.ok(tools.length > ours.length, 'Vite DevTools serves tools of its own')
     const navigate = ours.find((tool) => tool.name === 'loopsight_navigate')
     assert.deepEqual(navigate.inputSchema.required, ['to'])

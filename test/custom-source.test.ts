@@ -178,7 +178,7 @@ describe('a source from outside this repository', () => {
 
     const names = (await client.listTools()).tools.map((tool) => tool.name)
     expect(names.slice(-2)).toEqual(['get_cart', 'set_cart_item'])
-    expect(names).toHaveLength(12)
+    expect(names).toHaveLength(13)
     expect(client.getInstructions()).toMatch(/get_cart reads what is in the cart\./)
 
     // Before the app creates the store, the tool says what is missing.

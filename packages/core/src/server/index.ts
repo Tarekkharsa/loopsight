@@ -1,5 +1,5 @@
 export { Hub } from './hub.js'
-export type { Connection, HubOptions, RequestTag, Session } from './hub.js'
+export type { Connection, HubOptions, Redirect, RequestTag, Session } from './hub.js'
 export { createMcpServer, instructionsFor } from './mcp.js'
 export type { McpOptions } from './mcp.js'
 export { createBridge, isLoopbackName, startServer } from './http.js'
@@ -26,6 +26,11 @@ export type {
   RuleContext,
   SlowKind,
 } from './rules.js'
+export { answerFrom, tidyBody } from '../answer.js'
+export type { Answer } from '../answer.js'
+export { said, signInRefused } from './sign-in.js'
+export { entriesFromHar } from './har.js'
+export type { HarOptions } from './har.js'
 export { collect } from './source.js'
 export type {
   ServerSource,

@@ -111,13 +111,13 @@ if (import.meta.env.DEV) {
 
 | Package | What it is |
 | --- | --- |
-| `@loopsight/core` | The page bridge, the session log, the rule engine and the ten tools that need no library: the timeline, `diagnose`, the waits, sessions and page tools. It records the console and the network by itself. |
+| `@loopsight/core` | The page bridge, the session log, the rule engine and the eleven tools that need no library: the timeline, `diagnose`, the waits, sessions, page tools and HAR import. It records the console, the network and what happened to the tab by itself. |
 | `@loopsight/vite` | The host for Vite. Connects every page, records hot updates, reloads and build errors, maps stack frames to source lines, and registers the tools with Vite DevTools when it is on. |
 | `@loopsight/tanstack-query` | A source: cache and mutation events, four read tools, two actions, 18 rules. |
 | `@loopsight/tanstack-router` | A source: navigation events, two read tools, two actions, 12 rules. |
 | `@loopsight/tanstack-start` | A source: names server functions in the network log, and adds five rules. |
 | `@loopsight/tanstack-devtools` | A source: the TanStack Devtools event bus. |
-| `@loopsight/otel` | A source with no page half: the app's own server, from the OpenTelemetry traces and logs it exports. One tool, six rules. See [The server side](#the-server-side). |
+| `@loopsight/otel` | A source with no page half: the app's own server, from the OpenTelemetry traces and logs it exports. One tool, seven rules. See [The server side](#the-server-side). |
 | `loopsight` | The preset: the Vite host with the five sources above, plus the `loopsight` command. |
 
 To choose the sources yourself, pass them. This is `loopsight()` spelled out:
@@ -227,6 +227,7 @@ From the core, in every setup:
 | `list_sessions` | the pages that connected, what each has, and whether it is still open |
 | `list_page_tools` | the tools libraries registered in the page |
 | `call_page_tool` | runs one of them |
+| `import_har` | reads a HAR file saved from a browser into a session, for a failure that happened where this tool was not running |
 
 From the TanStack Query and Router sources:
 
@@ -323,13 +324,26 @@ It also recognises 25 warnings and errors that TanStack Query, Router, Start and
 
 Findings of severity `info` are judgment calls: a waterfall can be a real dependency, a late query can be data the page does not need at first. Their hint says when to ignore them. What can only be seen in source code is left to the linters: `@tanstack/eslint-plugin-query`, `@tanstack/eslint-plugin-router` and `eslint-plugin-react-refresh`.
 
+When requests that had been working come back 401, or the server sends the browser to a sign-in page instead of the page asked for, `core/sign-in-refused` gathers what was true at that moment: what the server said, how long the tab had been in the background, what else failed or timed out in the same moment, and where the server's own record of the first refusal is. A sign-in that ends is decided on the server, so the finding points there.
+
+### A failure somewhere else
+
+A bug seen on a deployed site, or in someone else's browser, happened where this tool was not running. Save the page's requests from the browser (DevTools → Network → Export HAR) and read the file:
+
+```sh
+npx loopsight har checkout.har
+```
+
+It prints what `diagnose` finds. With a server running, the `import_har` tool does the same and keeps the recording as a session, so `list_events` and `get_event` read it too. A recording has the network only: no console, no library state, no server records. Of a failed answer the start of the body is kept; nothing else of any body is.
+
 ### The timeline
 
 | Source | Records |
 | --- | --- |
 | `query`, `mutation` | cache events, with the time each fetch took and the code that started it |
 | `router` | navigation events, with the time to resolve and any route error |
-| `network` | `fetch` and `XMLHttpRequest`: method, URL, status and time, and the request for the document itself with its time to first byte. Bodies are never read, and of the headers only the host's tag for the request. A source can name the requests it understands; the Start source shows server functions by name |
+| `network` | `fetch` and `XMLHttpRequest`: method, URL, status and time; the request for the document itself with its time to first byte; and a redirect the server answered with before the page loaded (`redirect`), which no page sees. A request's own body is never read, nor the body of an answer that succeeded. Of an answer that failed (status 400 or above) the first 600 characters of the body are kept, with anything token-like blanked, and the headers that say who answered (`x-request-id`, `x-cache`, `via`, `server`, `retry-after`, `www-authenticate`, `content-type`); `failedAnswers: false` in the plugin's options, or in `connect`, turns that off. A source can name the requests it understands and read its library's error format; the Start source shows server functions by name and their errors as plain JSON |
+| `page` | what happened to the tab: it went to the background and came back (with how long it was away), the browser went offline and came back, the page was restored from the back/forward cache |
 | `console` | `console.error`, `console.warn`, uncaught errors and unhandled rejections. A message repeated within five seconds is recorded once, then once more with the count |
 | `vite` | from the Vite host: a module changed, a hot update, a full reload, a module that could not be updated in place and why, a build error, an error the dev server logged |
 | `bus` | TanStack Devtools event-bus events, when that panel is mounted |
@@ -486,7 +500,7 @@ With the Vite plugin the page's WebSocket goes to the dev server, which accepts 
 
 With `standalone: false` there is no server of this package's own, and who may call the tools is decided by Vite DevTools' route.
 
-There is no token. Any process on your machine can connect, as it can to the Vite dev server. Query data, loader data and request URLs are sent to whoever connects, so do not run it against data you would not show a local process.
+There is no token. Any process on your machine can connect, as it can to the Vite dev server. Query data, loader data, request URLs and the start of each failed answer are sent to whoever connects, so do not run it against data you would not show a local process.
 
 ## Status and limits
 

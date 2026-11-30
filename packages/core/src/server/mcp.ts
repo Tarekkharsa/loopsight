@@ -1,7 +1,10 @@
+import { readFile, stat } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { NAME } from '../protocol.js'
 import { diagnose, isProblem } from './diagnose.js'
+import { entriesFromHar } from './har.js'
 import { partition, pathOf } from './standing.js'
 import type { Finding } from './rules.js'
 import { collect } from './source.js'
@@ -70,6 +73,7 @@ async function guard(run: () => unknown) {
 }
 
 const ROW_CHARS = 200
+const HAR_BYTES = 150_000_000
 
 /**
  * An entry as a row: no detail, only the fields that say something, and a
@@ -532,6 +536,41 @@ export function createMcpServer(hub: Hub, options: McpOptions = {}): McpServer {
           )
         }
         return hub.call(target, 'tool.call', { name, input: input ?? {} })
+      }),
+  )
+
+  server.registerTool(
+    'import_har',
+    {
+      description:
+        'Reads a HAR file (saved from a browser with Network panel → "Export HAR") into a session, so a failure that happened where this tool was not running, such as a deployed site, can be read with the same tools: `diagnose`, `list_events`, `get_event`. Returns the new session id and what `diagnose` finds in it. A failed answer keeps the start of its body; nothing else of a body is kept.',
+      inputSchema: {
+        path: z.string().min(1).describe('Absolute path of the .har file on this machine.'),
+      },
+      annotations: read,
+    },
+    ({ path }) =>
+      guard(async () => {
+        const size = (await stat(path)).size
+        if (size > HAR_BYTES) {
+          throw new Error(`That file is ${Math.round(size / 1e6)} MB; the limit is ${HAR_BYTES / 1e6} MB. Export a shorter recording.`)
+        }
+        const { info, entries, skipped } = entriesFromHar(await readFile(path, 'utf8'), {
+          name: basename(path),
+          decoders: sources.flatMap((source) => (source.answer ? [source.answer] : [])),
+        })
+        const loaded = hub.load(info, entries)
+        const result = diagnose(loaded.entries, null, loaded.dropped, parts)
+        return {
+          session: info.id,
+          entries: loaded.entries.length,
+          left_out: `${skipped} requests for images, scripts, styles and fonts that succeeded`,
+          from: new Date(loaded.entries[0]?.t ?? info.startedAt).toISOString(),
+          to: new Date(loaded.entries.at(-1)?.t ?? info.startedAt).toISOString(),
+          ok: result.ok,
+          findings: result.findings.map(({ more: _more, subject: _subject, ...finding }) => finding),
+          note: 'A recording has the network only: no console, no library state, no server records. Pass this session id to list_events and get_event.',
+        }
       }),
   )
 

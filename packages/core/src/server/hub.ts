@@ -57,7 +57,34 @@ export interface RequestTag {
   t: number
 }
 
+/** A document request the app's server answered by sending the browser elsewhere. */
+export interface Redirect {
+  tag: string
+  /** Path and query that was asked for. */
+  url: string
+  status: number
+  /** Where the browser was sent, as the `Location` header said it. */
+  to: string
+  t: number
+  /** Set once a page's log has it, so two pages do not both claim it. */
+  used?: true
+}
+
 const TAGS = 2000
+const REDIRECTS = 100
+/** How long after a redirect the page it led to may load. */
+const REDIRECT_WINDOW_MS = 30_000
+const HOPS = 5
+
+/** Path and query of a redirect's target, resolved against where it was sent from. */
+function landing(from: string, to: string): string | undefined {
+  try {
+    const url = new URL(to, new URL(from, 'http://app.invalid'))
+    return url.pathname + url.search
+  } catch {
+    return undefined
+  }
+}
 
 /** Thirty-two hex characters: also a valid W3C trace id. */
 function newTag(): string {
@@ -95,6 +122,8 @@ export class Hub {
   readonly recent: Array<Omit<LogEntry, 'n'>> = []
   /** Requests a host tagged on their way to the app's server, newest last. */
   readonly tags = new Map<string, RequestTag>()
+  /** Document requests answered with a redirect, newest last. */
+  readonly redirects: Array<Redirect> = []
   #nextCall = 1
 
   constructor(options: HubOptions = {}) {
@@ -171,10 +200,10 @@ export class Hub {
     return session
   }
 
-  #evict(): void {
+  #evict(keep?: string): void {
     for (const [id, session] of this.sessions) {
       if (this.sessions.size <= this.#keep) return
-      if (!session.connected) this.sessions.delete(id)
+      if (!session.connected && id !== keep) this.sessions.delete(id)
     }
   }
 
@@ -182,6 +211,7 @@ export class Hub {
     if (!Array.isArray(entries)) return
     for (const { seq, frames, ...entry } of entries) {
       const stored = this.#append(session, entry)
+      if (entry.source === 'network' && entry.type === 'document') this.#arrivedBy(session, stored)
       if (typeof seq === 'number' && seq > session.pageSeq) session.pageSeq = seq
       if (frames && frames.length > 0) {
         void this.resolveFrames(frames).then((at) => {
@@ -211,6 +241,78 @@ export class Hub {
     this.tags.set(id, { ...request, t: Date.now() })
     if (this.tags.size > TAGS) this.tags.delete(this.tags.keys().next().value!)
     return id
+  }
+
+  /**
+   * Notes that the app's server answered a tagged document request with a
+   * redirect. The page that loads afterwards never sees that request, so its
+   * log is given it when it arrives (see `#arrivedBy`).
+   */
+  redirected(tag: string, status: number, to: string): void {
+    const request = this.tags.get(tag)
+    if (!request) return
+    this.redirects.push({ tag, url: request.url, status, to, t: Date.now() })
+    if (this.redirects.length > REDIRECTS) this.redirects.shift()
+  }
+
+  /**
+   * Adds the redirects that led to a page's document to that page's log,
+   * first hop first. Each carries its own tag, so what the server recorded
+   * while answering it is tied to this page too.
+   */
+  #arrivedBy(session: Session, document: LogEntry): void {
+    const tag = (document.detail as { tag?: string } | undefined)?.tag
+    let target = tag === undefined ? undefined : this.tags.get(tag)
+    const chain: Array<Redirect> = []
+    while (target && chain.length < HOPS) {
+      const reached: RequestTag = target
+      const hop = [...this.redirects]
+        .reverse()
+        .find(
+          (redirect) =>
+            redirect.used === undefined &&
+            redirect.t <= reached.t + 50 &&
+            reached.t - redirect.t <= REDIRECT_WINDOW_MS &&
+            landing(redirect.url, redirect.to) === reached.url,
+        )
+      if (!hop) break
+      hop.used = true
+      chain.unshift(hop)
+      target = this.tags.get(hop.tag)
+    }
+    for (const hop of chain) {
+      const path = hop.url.split('?')[0]!
+      this.#append(session, {
+        t: hop.t,
+        source: 'network',
+        type: 'redirect',
+        key: path,
+        summary: `GET ${hop.url.slice(0, 300)} → ${hop.status}, the server sent the browser on to ${hop.to.slice(0, 300)}`,
+        detail: { kind: 'redirect', status: hop.status, to: hop.to, tag: hop.tag },
+      })
+    }
+  }
+
+  /**
+   * Makes a session from entries that were recorded somewhere else, such as
+   * a HAR file saved from a browser. It has no page: only its log can be read.
+   */
+  load(info: SessionInfo, entries: ReadonlyArray<Omit<LogEntry, 'n'>>): Session {
+    const session: Session = {
+      info,
+      connected: false,
+      connectedAt: Date.now(),
+      entries: [],
+      dropped: 0,
+      nextN: 1,
+      pageSeq: 0,
+      connection: undefined,
+    }
+    this.sessions.delete(info.id)
+    this.sessions.set(info.id, session)
+    for (const entry of entries) this.#append(session, entry)
+    this.#evict(info.id)
+    return session
   }
 
   /**

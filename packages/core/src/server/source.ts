@@ -53,6 +53,13 @@ export interface ServerSource {
    */
   http?: (request: IncomingMessage, response: ServerResponse, hub: Hub) => boolean
   /**
+   * Turns the body of a failed answer into something readable, for a library
+   * that writes its errors in a format of its own. The page half does this
+   * for a live page; this is for a recording read on the server. Returns
+   * undefined for a body, or an address, that is not its own.
+   */
+  answer?: (body: string, url: URL) => string | undefined
+  /**
    * Whether the host should tag the requests it passes to the app's server
    * (see `Hub.tag`). Asked per request, so a source can wait until it has
    * something to tie the tags to.

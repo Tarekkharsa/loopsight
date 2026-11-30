@@ -82,6 +82,44 @@ export const OTEL_RULES: ReadonlyArray<Rule> = [
     },
   },
   {
+    // A redirect hides the reason for it: the browser shows the page it was
+    // sent to, and the request that was refused is in nobody's log but ours.
+    id: 'server/redirected-after-failure',
+    check: (context) => {
+      const findings = []
+      for (const entry of context.by('server', 'trace')) {
+        const request = requestOf(context, trace(entry).request)
+        if (request?.type !== 'redirect') continue
+        const calls = trace(entry).spans.filter(failedCall)
+        const errors = trace(entry).spans.filter((node) => node.error !== undefined)
+        if (calls.length === 0 && errors.length === 0) continue
+        const cause = errors.reduce<Node | undefined>(
+          (deepest, node) => (!deepest || node.depth >= deepest.depth ? node : deepest),
+          undefined,
+        )
+        const failures = new Map<string, number>()
+        for (const node of calls) {
+          const text = `${node.call}${node.about ? ` ${node.about}` : ''} → ${node.status ?? clip(node.error ?? 'failed', 80)}`
+          failures.set(text, (failures.get(text) ?? 0) + 1)
+        }
+        findings.push({
+          severity: 'warning' as const,
+          title: 'The server sent the browser to another page after something it did failed',
+          entries: [request.n, entry.n],
+          evidence: [
+            clip(request.summary, 200),
+            ...[...failures]
+              .slice(0, 3)
+              .map(([text, count]) => `its call out failed: ${count > 1 ? `${count}× ` : ''}${clip(text, 160)}`),
+            ...(cause && !failedCall(cause) ? [`${label(cause)}: ${clip(cause.error ?? '', 200)}`] : []),
+          ],
+          hint: 'The page on screen is where the server sent the browser, not the one that was asked for. `server_trace` on the redirected request shows the whole of what the server did before it gave up.',
+        })
+      }
+      return findings.slice(-3)
+    },
+  },
+  {
     id: 'server/why-it-failed',
     check: (context) => {
       const findings = []

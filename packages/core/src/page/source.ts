@@ -13,11 +13,16 @@ export interface SourceContext {
   network: { annotate: (annotator: RequestAnnotator) => () => void }
 }
 
-/** Returns how a request should be shown, or undefined to leave it alone. */
+/**
+ * Returns how a request should be shown, or undefined to leave it alone.
+ * `answer` turns the body of a failed answer into something readable, for a
+ * library that puts its errors on the wire in a format of its own; it gets
+ * the start of the body and returns undefined to keep it as it is.
+ */
 export type RequestAnnotator = (
   url: URL,
   sameOrigin: boolean,
-) => { key: string; shown: string } | undefined
+) => { key: string; shown: string; answer?: (body: string) => string | undefined } | undefined
 
 export interface FindEnv {
   global: Record<string, any>

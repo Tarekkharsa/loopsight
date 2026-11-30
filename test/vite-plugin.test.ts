@@ -112,7 +112,7 @@ describe('standalone: false', () => {
     expect(vite.httpServer).toBeNull()
 
     const tools = await asDevtools(plugin)
-    expect(tools.size).toBe(17)
+    expect(tools.size).toBe(18)
 
     const page = await open(
       `ws://127.0.0.1:${port}/__loopsight/bridge`,
@@ -190,7 +190,7 @@ describe('standalone: false', () => {
         plugins: [plugin],
       })
       closers.push(() => vite.close())
-      return [...(await asDevtools(plugin)).keys()].slice(10)
+      return [...(await asDevtools(plugin)).keys()].slice(11)
     }
     expect(await names(true)).toEqual(['loopsight:get_here'])
     expect(await names(false)).toEqual(['loopsight:get_here', 'loopsight:get_absent'])
